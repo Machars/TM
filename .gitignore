@@ -1,0 +1,50 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.js
+
+# Server data
+server/*.db
+server/*.db-wal
+server/*.db-shm
+
+# Build output
+client/dist/
+client/build/
+harmony/entry/build/
+harmony/build/
+
+# Android
+client/android/.gradle/
+client/android/build/
+client/android/local.properties
+client/android/capacitor-cordova-android-plugins/build/
+
+# IDE
+.idea/
+*.iml
+.vscode/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Environment
+.env
+.env.local
+.env.*.local
+
+# Logs
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Temporary files
+x.startsWith*
+
+# Coverage
+coverage/

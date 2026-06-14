@@ -1,0 +1,6 @@
+element/
+element/*
+element/**
+element.bak/
+_element/
+en_US/element/test.txt

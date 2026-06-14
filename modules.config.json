@@ -1,0 +1,23 @@
+{
+  "auth": {
+    "enabled": true,
+    "required": true,
+    "displayName": "认证管理",
+    "defaultModule": "family"
+  },
+  "modules": {
+    "family": { "defaultRole": "user",    "label": "家族广场", "homePath": "/app/families" },
+    "blog":   { "defaultRole": "blogger", "label": "博客",     "homePath": "/blog" },
+    "forum":  { "defaultRole": "member",  "label": "论坛",     "homePath": "/forum" },
+    "hotel":  { "defaultRole": "guest",   "label": "酒店",     "homePath": "/hotel" }
+  },
+  "admin":     { "enabled": true, "required": true,  "displayName": "后台管理" },
+  "family":    { "enabled": true, "required": false, "displayName": "家族社交" },
+  "warehouse": { "enabled": true, "required": false, "displayName": "仓储管理" },
+  "chat":      { "enabled": true, "required": false, "displayName": "家族聊天" },
+  "app":       { "enabled": true, "required": false, "displayName": "APP端" },
+  "purchase":  { "enabled": true, "required": false, "displayName": "采购管理" },
+  "sales":     { "enabled": true, "required": false, "displayName": "销售管理" },
+    "oa":        { "enabled": false,"required": false, "displayName": "OA办公" },
+    "shop":      { "enabled": true, "required": false, "displayName": "网上商城" }
+}

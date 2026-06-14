@@ -1,0 +1,56 @@
+/* ========== 全局移动端适配 ========== */
+@media (max-width: 768px) {
+  /* 所有 el-table 在移动端可横向滚动（兜底，各页面 scoped 优先级更高） */
+  .el-table {
+    display: block;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  /* 对话框全屏适配 */
+  .el-dialog {
+    width: 95% !important;
+    max-width: 95vw !important;
+    margin-top: 10px !important;
+  }
+
+  .el-dialog__header {
+    padding: 12px 16px 8px;
+  }
+
+  .el-dialog__body {
+    padding: 10px 12px;
+  }
+
+  .el-dialog__footer {
+    padding: 8px 16px 12px;
+  }
+
+  /* 消息提示更紧凑 */
+  .el-message {
+    min-width: 260px;
+    padding: 10px 16px;
+  }
+
+  /* 分页：居中 + 隐藏总数/条数选择器 */
+  .el-pagination {
+    justify-content: center;
+    flex-wrap: wrap;
+    font-size: 12px;
+  }
+
+  .el-pagination .el-pagination__total,
+  .el-pagination .el-pagination__sizes {
+    display: none;
+  }
+
+  /* Card 间距收紧 */
+  .el-card {
+    margin-bottom: 8px;
+  }
+
+  /* Touch 友好的按钮间距 */
+  .el-button + .el-button {
+    margin-left: 6px;
+  }
+}

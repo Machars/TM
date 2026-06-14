@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">TM家族</string>
+    <string name="title_activity_main">TM家族</string>
+    <string name="package_name">com.tm.family</string>
+    <string name="custom_url_scheme">com.tm.family</string>
+</resources>

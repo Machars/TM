@@ -1,0 +1,18 @@
+{
+  "src": [
+    "pages/LoginPage",
+    "pages/FamilyListPage",
+    "pages/FamilyHomePage",
+    "pages/FamilyCreatePage",
+    "pages/AddMemberPage",
+    "pages/InvitePage",
+    "pages/InviteAcceptPage",
+    "pages/MemberProfilePage",
+    "pages/MyFamilyProfilePage",
+    "pages/FamilyApplicationsPage",
+    "pages/FamilyTreePage",
+    "pages/FamilyFinancePage",
+    "pages/FamilyAnnouncementsPage",
+    "pages/FamilySettingsPage"
+  ]
+}

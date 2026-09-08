@@ -7,7 +7,7 @@
         <span class="family-code">@{{ family.code }}</span>
         <el-tag size="small" type="success" v-if="myMember">{{ positionLabel }}</el-tag>
         <el-button v-if="!myMember && !userStore.isLoggedIn" type="primary" size="small" @click="router.push('/login')">登录加入</el-button>
-        <el-button v-if="!myMember && userStore.isLoggedIn" type="primary" size="small" @click="handleApplyJoin">申请加入</el-button>
+        <el-button v-if="!myMember && userStore.isLoggedIn" type="primary" size="small" @click="handleApplyJoin">{{ isFreeJoin ? '立即加入' : '申请加入' }}</el-button>
         <el-button v-if="myMember && myMember.position !== 'owner'" type="danger" size="small" plain @click="handleLeave">退出家族</el-button>
       </div>
       <div class="family-stats">
@@ -97,7 +97,7 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, provide, onMounted } from 'vue'
+import { ref, reactive, computed, provide, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { familyApi } from '../../api'
@@ -133,6 +133,9 @@ const canEdit = computed(() => {
   return myMember.value.position === 'owner' || userStore.roleCode === 'admin'
 })
 
+// join_mode='free' 的家族可免审批直接加入，按钮/提示文案随之变化
+const isFreeJoin = computed(() => family.value?.join_mode === 'free')
+
 // Provide to children
 provide('familyId', familyId)
 provide('family', family)
@@ -140,28 +143,60 @@ provide('myMember', myMember)
 provide('hasPerm', hasPerm)
 provide('canEdit', canEdit)
 
-async function fetchFamily() {
+// 请求序号：快速切换家族时丢弃过期响应，防止旧家族数据覆盖新数据
+let loadSeq = 0
+
+async function fetchFamily(seq) {
   loading.value = true
   try {
-    const isPublic = !userStore.isLoggedIn
-    const res = isPublic
-      ? await familyApi.getPublicDetail(familyId.value)
-      : await familyApi.getDetail(familyId.value)
+    // 仅本家族成员或管理员可读完整详情；
+    // 游客 / 登录但非本家族成员一律走公开详情（公开内容仍可浏览）
+    const isMemberHere = myMember.value && Number(myMember.value.family_id) === Number(familyId.value)
+    const canViewDetail = isMemberHere || userStore.roleCode === 'admin'
+    const res = canViewDetail
+      ? await familyApi.getDetail(familyId.value)
+      : await familyApi.getPublicDetail(familyId.value)
+    if (seq && seq !== loadSeq) return // 过期响应丢弃
     family.value = res.data
-  } catch { router.push('/families') }
-  finally { loading.value = false }
+  } catch (e) {
+    if (seq && seq !== loadSeq) return
+    // 家族不存在（404）时回到家族广场兜底
+    if (e?.response?.status === 404) {
+      router.push('/families')
+      return
+    }
+    family.value = null
+    ElMessage.error('家族信息加载失败，请稍后重试')
+  } finally {
+    if (!seq || seq === loadSeq) loading.value = false
+  }
 }
 
-async function fetchMyMember() {
+async function fetchMyMember(seq) {
   if (!userStore.isLoggedIn) { myMember.value = null; return }
   try {
     const res = await familyApi.myFamily()
-    if (res.code === 0 && res.data && res.data.family_id === Number(familyId.value)) {
+    if (seq && seq !== loadSeq) return // 过期响应丢弃
+    if (res.code === 0 && res.data && Number(res.data.family_id) === Number(familyId.value)) {
       myMember.value = res.data
     } else {
       myMember.value = null
     }
-  } catch { myMember.value = null }
+  } catch {
+    if (seq && seq !== loadSeq) return
+    myMember.value = null
+  }
+}
+
+// 家族路由 id 变化（含首次进入）时的统一加载入口：
+// 先清空旧数据防止残留，再按「先身份、后家族」顺序拉取
+async function loadFamilyContext() {
+  const seq = ++loadSeq
+  family.value = null
+  myMember.value = null
+  loading.value = true
+  await fetchMyMember(seq)
+  await fetchFamily(seq)
 }
 
 // 加入申请
@@ -206,8 +241,16 @@ async function submitJoin() {
       spouse_info: joinForm.spouseInfo,
       message: joinForm.message
     })
-    ElMessage.success('申请已提交，请等待族长审核')
-    joinVisible.value = false
+    // free 模式后端会直接加入，成功后刷新身份与家族数据，让顶栏身份立刻更新
+    if (isFreeJoin.value) {
+      ElMessage.success('已加入家族')
+      joinVisible.value = false
+      await fetchMyMember()
+      await fetchFamily()
+    } else {
+      ElMessage.success('申请已提交，请等待族长审核')
+      joinVisible.value = false
+    }
   } catch { /* handled */ }
   finally { joinLoading.value = false }
 }
@@ -238,10 +281,10 @@ function refreshMembers() {
   // 这里无需额外操作，因为 MemberProfile 编辑保存后子组件会重新加载
 }
 
-onMounted(async () => {
-  await fetchFamily()
-  await fetchMyMember()
-})
+// 监听家族 id：首次进入与切换到不同家族时统一重新加载（同一家族内切子路由不重复拉取）
+watch(familyId, () => {
+  loadFamilyContext()
+}, { immediate: true })
 </script>
 
 <style scoped>

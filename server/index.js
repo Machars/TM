@@ -50,12 +50,19 @@ if (moduleEnabled('warehouse')) {
 if (moduleEnabled('shop')) {
   app.use('/api/shop', require('./routes/shop'));
 }
+if (moduleEnabled('match')) {
+  app.use('/api/match', require('./routes/match'));
+}
 app.use('/api/chat', require('./routes/chat'));
 
 // 健康检查
 app.get('/api/health', (_req, res) => {
   res.json({ code: 0, message: 'TM server is running' });
 });
+
+// 相亲媒体上传目录（静态服务）
+fs.mkdirSync(path.join(__dirname, 'uploads'), { recursive: true });
+app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
 
 // SPA fallback：非 API 请求返回 index.html
 app.get(/^\/(?!api\/).*/, (_req, res) => {

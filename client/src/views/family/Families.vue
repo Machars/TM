@@ -49,7 +49,7 @@
 
     <!-- 我的家族 -->
     <div v-if="myFamilyInfo" class="my-family-bar">
-      <span>🏠 我所在的家族：<strong>{{ myFamilyInfo.family_name }}</strong></span>
+      <span>🏠 我所在的家族：<strong>{{ myFamilyInfo.family_name || myFamilyInfo.name }}</strong></span>
       <el-tag :type="myFamilyInfo.position === 'owner' ? 'danger' : 'warning'" size="small">
         {{ myFamilyInfo.position === 'owner' ? '👑 族长' : myFamilyInfo.position === 'elder' ? '🌟 长老' : '👤 成员' }}
       </el-tag>
@@ -131,8 +131,11 @@ const regionOptions = [
 ]
 
 let searchTimer = null
+// 请求序号：用于竞态防护，搜索防抖/筛选/翻页并发时丢弃过期响应
+let listSeq = 0
 
 async function fetchList() {
+  const seq = ++listSeq
   loading.value = true
   try {
     const res = await familyApi.getList({
@@ -142,10 +145,15 @@ async function fetchList() {
       surname: surname.value,
       region: region.value
     })
+    // 竞态防护：若期间又有新请求发出，说明本次响应已过期，直接丢弃
+    if (seq !== listSeq) return
     families.value = res.data.list || []
     total.value = res.data.total || 0
-  } catch { /* ignore */ }
-  finally { loading.value = false }
+  } catch {
+    if (seq !== listSeq) return
+  } finally {
+    if (seq === listSeq) loading.value = false
+  }
 }
 
 async function fetchMyFamily() {

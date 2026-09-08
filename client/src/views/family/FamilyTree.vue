@@ -32,7 +32,7 @@
         :style="{ transform: `translate(${panX}px, ${panY}px) scale(${scale})`, transformOrigin: 'top left' }"
       >
         <div v-for="root in rootNodes" :key="root.id" class="root-column">
-          <TreeNode v-model="expandedMap[root.id]" :node="root" :all-members="allMembers" :family="family" />
+          <TreeNode :node="root" :all-members="allMembers" :family="family" />
         </div>
       </div>
     </div>
@@ -57,7 +57,7 @@
 </template>
 
 <script setup>
-import { ref, computed, reactive, onMounted, onBeforeUnmount, nextTick } from 'vue'
+import { ref, computed, reactive, provide, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { watch } from 'vue'
 import { FullScreen, Close } from '@element-plus/icons-vue'
 import TreeNode from './TreeNode.vue'
@@ -76,6 +76,10 @@ const rootNodes = computed(() =>
 
 // 展开状态管理
 const expandedMap = reactive({})
+
+// 通过 provide 把展开状态 Map 共享给所有后代节点（键为 family_members.id），
+// 任意层级节点都读写同一份 map，收起/展开才能持久且全局生效
+provide('expandedMap', expandedMap)
 
 // 初始化：全部展开
 function initExpand() {

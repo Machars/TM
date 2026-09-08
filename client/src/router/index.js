@@ -6,12 +6,14 @@ import adminRoutes from './modules/admin'
 import familiesRoutes from './modules/families'
 import appRoutes from './modules/app'
 import shopRoutes from './modules/shop'
+import matchRoutes from './modules/match'
 
 const routes = [
   ...authRoutes,
   ...familiesRoutes,
   ...appRoutes,
   ...(enabled('shop') ? shopRoutes : []),
+  ...(enabled('match') ? matchRoutes : []),
   ...adminRoutes,
   {
     path: '/:pathMatch(.*)*',

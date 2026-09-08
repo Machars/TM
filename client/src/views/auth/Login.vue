@@ -96,6 +96,15 @@ function switchMode(m) {
   form.nickname = ''
 }
 
+// 登录/注册成功后的统一跳转：
+// 优先跳 route.query.redirect（仅接受以 / 开头的站内路径，防止开放跳转），否则回默认首页
+function resolveRedirect() {
+  const raw = route.query.redirect
+  const redirect = Array.isArray(raw) ? raw[0] : raw
+  if (typeof redirect === 'string' && redirect.startsWith('/')) return redirect
+  return userStore.homePath
+}
+
 async function handleLogin() {
   const valid = await loginFormRef.value.validate().catch(() => false)
   if (!valid) return
@@ -103,7 +112,7 @@ async function handleLogin() {
   try {
     await userStore.login(form)
     ElMessage.success('登录成功')
-    router.push(userStore.homePath)
+    router.push(resolveRedirect())
   } catch { /* handled by interceptor */ }
   finally { loading.value = false }
 }
@@ -133,7 +142,7 @@ async function handleRegister() {
     } catch { userStore.permissions = [] }
 
     ElMessage.success(res.message || '注册成功！')
-    router.push(userStore.homePath)
+    router.push(resolveRedirect())
   } catch { /* handled by interceptor */ }
   finally { loading.value = false }
 }

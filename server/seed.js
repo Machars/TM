@@ -65,7 +65,9 @@ const seed = db.transaction(() => {
   insertRole.run('keeper', '库管', '仓储管理角色，负责出入库操作', '/admin/index');
 
   // 前台注册角色 — home_path 指向各自模块首页
-  insertRole.run('user', '普通用户', '注册用户默认角色，可浏览家族', '/app/families');
+  insertRole.run('user', '普通用户', '注册用户默认角色，可浏览家族', '/families');
+  // 兼容旧数据：user 角色 home_path 曾指向不存在的 /app/families
+  db.prepare("UPDATE roles SET home_path = '/families' WHERE code = 'user' AND home_path = '/app/families'").run();
 
   // 未来模块预留角色
   insertRole.run('blogger', '博客作者', '博客模块注册用户', '/blog');

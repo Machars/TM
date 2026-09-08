@@ -1,12 +1,43 @@
 const db = require('../db');
 
+// ==================== 通用工具 ====================
+
+// 分页参数钳制：page>=1，pageSize 1..100，避免负数/超大值导致的 SQL 异常
+function pageParams(req, defaultSize = 10) {
+  const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+  const pageSize = Math.min(100, Math.max(1, parseInt(req.query.pageSize, 10) || defaultSize));
+  return { page, pageSize, offset: (page - 1) * pageSize };
+}
+
+// 校验父节点必须存在于同一家族
+function isValidParent(familyId, parentId) {
+  if (!parentId) return true;
+  return !!db.prepare('SELECT id FROM family_members WHERE id = ? AND family_id = ?').get(parentId, familyId);
+}
+
+// 指定成员是否还有子女节点
+function memberHasChildren(familyId, memberRowId) {
+  if (!memberRowId) return false;
+  return db.prepare('SELECT COUNT(*) c FROM family_members WHERE parent_id = ? AND family_id = ?').get(memberRowId, familyId).c > 0;
+}
+
+// 事务内业务错误转 400（已知业务消息），其余走 500
+function handleBizError(res, err, fallback = '操作失败') {
+  const biz = ['余额不足，无法支出', '家族成员已满', '该用户已属于其他家族', '该用户已是本家族成员'];
+  if (err && biz.includes(err.message)) {
+    return res.status(400).json({ code: 400, message: err.message });
+  }
+  console.error(fallback, err);
+  return res.status(500).json({ code: 500, message: fallback });
+}
+
 // ==================== 家族 CRUD ====================
 
 // 获取家族列表（分页 + 搜索）
 exports.list = (req, res) => {
   try {
-    const { page = 1, pageSize = 10, keyword = '', surname = '', region = '', status } = req.query;
-    const offset = (Number(page) - 1) * Number(pageSize);
+    const { keyword = '', surname = '', region = '', status } = req.query;
+    const { page, pageSize, offset } = pageParams(req, 10);
 
     let where = 'WHERE 1=1';
     const params = [];
@@ -40,9 +71,9 @@ exports.list = (req, res) => {
       ORDER BY f.created_at DESC
       LIMIT ? OFFSET ?
     `;
-    const list = db.prepare(dataSql).all(...params, Number(pageSize), offset);
+    const list = db.prepare(dataSql).all(...params, pageSize, offset);
 
-    res.json({ code: 0, data: { list, total, page: Number(page), pageSize: Number(pageSize) } });
+    res.json({ code: 0, data: { list, total, page, pageSize } });
   } catch (err) {
     console.error('获取家族列表失败:', err);
     res.status(500).json({ code: 500, message: '获取家族列表失败' });
@@ -401,6 +432,10 @@ exports.updateMemberProfile = (req, res) => {
 
     if (req.body.parent_id !== undefined) {
       const newParentId = req.body.parent_id || null;
+      // 父节点必须属于同一家族
+      if (newParentId && !isValidParent(id, newParentId)) {
+        return res.status(400).json({ code: 400, message: '父节点不存在或不属于该家族' });
+      }
       // 循环引用检测
       if (newParentId && wouldCreateCycle(id, target.id, newParentId)) {
         return res.status(400).json({ code: 400, message: '不能将成员挂到自己的后代节点下，这会导致族谱树循环引用' });
@@ -482,6 +517,11 @@ exports.kickMember = (req, res) => {
       return res.status(403).json({ code: 403, message: '长老不能踢出其他长老' });
     }
 
+    // 有子女节点的成员不能直接踢出，避免族谱树断裂成孤儿根
+    if (memberHasChildren(id, target.id)) {
+      return res.status(400).json({ code: 400, message: '该成员名下有子女/后代记录，无法直接踢出；请先调整其子女的父节点归属' });
+    }
+
     db.prepare('DELETE FROM family_members WHERE family_id = ? AND user_id = ?').run(id, targetUserId);
 
     // 记录日志
@@ -548,7 +588,7 @@ exports.transferOwner = (req, res) => {
     if (!family) {
       return res.status(404).json({ code: 404, message: '家族不存在' });
     }
-    if (family.owner_id !== operatorId) {
+    if (family.owner_id !== operatorId && req.user.role_code !== 'admin') {
       return res.status(403).json({ code: 403, message: '仅族长可以转让' });
     }
 
@@ -590,6 +630,9 @@ exports.leave = (req, res) => {
     }
     if (member.position === 'owner') {
       return res.status(400).json({ code: 400, message: '族长不能直接退出，请先转让族长或解散家族' });
+    }
+    if (memberHasChildren(id, member.id)) {
+      return res.status(400).json({ code: 400, message: '您名下有子女/后代记录，无法直接退出；请先调整子女的父节点归属' });
     }
 
     db.prepare('DELETE FROM family_members WHERE family_id = ? AND user_id = ?').run(id, userId);
@@ -638,7 +681,24 @@ exports.applyJoin = (req, res) => {
       return res.status(400).json({ code: 400, message: '该家族成员已满' });
     }
 
-    // 构建佐证信息 JSON（含个人档案）
+    // 自由加入（join_mode='free'）：直接成为成员，无需审批
+    if (family.join_mode === 'free') {
+      db.prepare(`
+        INSERT INTO family_members (family_id, user_id, position, real_name, birth_date,
+          education, occupation, spouse_name, spouse_info, lineage_status, joined_at)
+        VALUES (?, ?, 'member', ?, ?, ?, ?, ?, ?, 'main', CURRENT_TIMESTAMP)
+      `).run(
+        id, userId,
+        name || '', birth_date || '',
+        education || '', occupation || '',
+        spouse_name || '', spouse_info || ''
+      );
+      db.prepare("INSERT INTO family_logs (family_id, user_id, action) VALUES (?, ?, 'join')")
+        .run(id, userId);
+      return res.json({ code: 0, message: '已加入家族', data: { joined: true } });
+    }
+
+    // 审批加入：构建佐证信息 JSON（含个人档案）
     const detail = JSON.stringify({
       name: name || '',
       grandfather: grandfather || '',
@@ -667,8 +727,8 @@ exports.applyJoin = (req, res) => {
 exports.getJoinApplications = (req, res) => {
   try {
     const { id } = req.params;
-    const { page = 1, pageSize = 10, status } = req.query;
-    const offset = (Number(page) - 1) * Number(pageSize);
+    const { status } = req.query;
+    const { page, pageSize, offset } = pageParams(req, 10);
 
     let where = "WHERE fa.family_id = ? AND fa.type = 'join'";
     const params = [id];
@@ -689,9 +749,9 @@ exports.getJoinApplications = (req, res) => {
       ORDER BY fa.created_at DESC
       LIMIT ? OFFSET ?
     `;
-    const list = db.prepare(dataSql).all(...params, Number(pageSize), offset);
+    const list = db.prepare(dataSql).all(...params, pageSize, offset);
 
-    res.json({ code: 0, data: { list, total, page: Number(page), pageSize: Number(pageSize) } });
+    res.json({ code: 0, data: { list, total, page, pageSize } });
   } catch (err) {
     console.error('获取加入申请列表失败:', err);
     res.status(500).json({ code: 500, message: '获取加入申请列表失败' });
@@ -774,8 +834,7 @@ exports.approveJoin = (req, res) => {
 
     res.json({ code: 0, message: action === 'approved' ? '已批准加入' : '已拒绝申请' });
   } catch (err) {
-    console.error('审批加入申请失败:', err);
-    res.status(500).json({ code: 500, message: err.message || '审批加入申请失败' });
+    return handleBizError(res, err, '审批加入申请失败');
   }
 };
 
@@ -785,8 +844,8 @@ exports.approveJoin = (req, res) => {
 exports.getFinance = (req, res) => {
   try {
     const { id } = req.params;
-    const { page = 1, pageSize = 20, type } = req.query;
-    const offset = (Number(page) - 1) * Number(pageSize);
+    const { type } = req.query;
+    const { page, pageSize, offset } = pageParams(req, 20);
 
     let where = 'WHERE ff.family_id = ?';
     const params = [id];
@@ -807,7 +866,7 @@ exports.getFinance = (req, res) => {
       ORDER BY ff.created_at DESC
       LIMIT ? OFFSET ?
     `;
-    const list = db.prepare(dataSql).all(...params, Number(pageSize), offset);
+    const list = db.prepare(dataSql).all(...params, pageSize, offset);
 
     // 获取当前余额
     const family = db.prepare('SELECT balance FROM families WHERE id = ?').get(id);
@@ -817,8 +876,8 @@ exports.getFinance = (req, res) => {
       data: {
         list,
         total,
-        page: Number(page),
-        pageSize: Number(pageSize),
+        page,
+        pageSize,
         balance: family ? family.balance : 0
       }
     });
@@ -840,8 +899,12 @@ exports.addFinance = (req, res) => {
     }
 
     const amt = Number(amount);
-    if (!amt || amt <= 0) {
-      return res.status(400).json({ code: 400, message: '金额必须大于0' });
+    if (!Number.isFinite(amt) || amt <= 0) {
+      return res.status(400).json({ code: 400, message: '金额必须为大于 0 的有效数字' });
+    }
+    // 最多两位小数，避免浮点脏账
+    if (Math.round(amt * 100) !== amt * 100) {
+      return res.status(400).json({ code: 400, message: '金额最多保留两位小数' });
     }
 
     // 权限校验
@@ -882,8 +945,157 @@ exports.addFinance = (req, res) => {
     const family = db.prepare('SELECT balance FROM families WHERE id = ?').get(id);
     res.json({ code: 0, message: '操作成功', data: { balance: family.balance } });
   } catch (err) {
+    if (err && err.message === '余额不足，无法支出') {
+      return res.status(400).json({ code: 400, message: '余额不足，无法支出' });
+    }
     console.error('添加财务记录失败:', err);
-    res.status(500).json({ code: 500, message: err.message || '添加财务记录失败' });
+    res.status(500).json({ code: 500, message: '添加财务记录失败' });
+  }
+};
+
+// ---------- 财务记录：台账重算 / 编辑 / 删除 ----------
+
+// 基础余额 = 目标余额 - 流水净额（目标余额已按编辑/删除差额调整）；随后按时间序重算每笔
+// balance_before/after 并回写家族余额，使编辑/删除历史记录后整本账保持自洽。
+// 任一步出现负数即抛错回滚。
+function recomputeLedger(familyId, targetBalance) {
+  const rows = db.prepare(`
+    SELECT id, type, amount FROM family_finance
+    WHERE family_id = ? ORDER BY created_at ASC, id ASC
+  `).all(familyId);
+  const totalChange = rows.reduce((s, r) => s + (r.type === 'income' ? Number(r.amount) : -Number(r.amount)), 0);
+  let running = Number(targetBalance) - totalChange; // 基础余额（兼容历史非零起步）
+  const upd = db.prepare('UPDATE family_finance SET balance_before = ?, balance_after = ? WHERE id = ?');
+  for (const r of rows) {
+    const change = r.type === 'income' ? Number(r.amount) : -Number(r.amount);
+    running += change;
+    if (running < -1e-6) throw new Error('历史余额不足以支持该操作');
+    const after = Math.round(running * 100) / 100;
+    upd.run(Math.round((running - change) * 100) / 100, after, r.id);
+  }
+  const finalBalance = Math.round(running * 100) / 100;
+  db.prepare('UPDATE families SET balance = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
+    .run(finalBalance, familyId);
+  return finalBalance;
+}
+
+// 编辑财务记录（族长/长老/管理员）
+exports.updateFinance = (req, res) => {
+  try {
+    const { id, financeId } = req.params;
+    const userId = req.user.id;
+    const { type, amount, category, description } = req.body;
+
+    const member = db.prepare('SELECT * FROM family_members WHERE family_id = ? AND user_id = ?').get(id, userId);
+    const isAdmin = req.user.role_code === 'admin';
+    if (!member && !isAdmin) {
+      return res.status(403).json({ code: 403, message: '权限不足' });
+    }
+    if (!isAdmin && !['owner', 'elder'].includes(member.position)) {
+      return res.status(403).json({ code: 403, message: '仅族长和长老可操作财务' });
+    }
+
+    const rec = db.prepare('SELECT * FROM family_finance WHERE id = ? AND family_id = ?').get(financeId, id);
+    if (!rec) {
+      return res.status(404).json({ code: 404, message: '财务记录不存在' });
+    }
+
+    let newType = rec.type;
+    let newAmount = Number(rec.amount);
+    if (type !== undefined) {
+      if (!['income', 'expense'].includes(type)) {
+        return res.status(400).json({ code: 400, message: '类型必须为 income 或 expense' });
+      }
+      newType = type;
+    }
+    if (amount !== undefined) {
+      const amt = Number(amount);
+      if (!Number.isFinite(amt) || amt <= 0) {
+        return res.status(400).json({ code: 400, message: '金额必须为大于 0 的有效数字' });
+      }
+      if (Math.round(amt * 100) !== amt * 100) {
+        return res.status(400).json({ code: 400, message: '金额最多保留两位小数' });
+      }
+      newAmount = amt;
+    }
+    const newCategory = category !== undefined ? String(category).slice(0, 30) : rec.category;
+    const newDescription = description !== undefined ? String(description).slice(0, 200) : rec.description;
+
+    // 目标余额 = 当前余额 + 收支方向差额（保证余额随流水联动）
+    const oldChange = rec.type === 'income' ? Number(rec.amount) : -Number(rec.amount);
+    const newChange = newType === 'income' ? newAmount : -newAmount;
+    const famBal = db.prepare('SELECT balance FROM families WHERE id = ?').get(id);
+    const targetBalance = Math.round((Number(famBal.balance) + newChange - oldChange) * 100) / 100;
+    if (targetBalance < -1e-6) {
+      return res.status(400).json({ code: 400, message: '该修改会使家族余额为负，无法执行' });
+    }
+
+    const result = db.transaction(() => {
+      db.prepare('UPDATE family_finance SET type = ?, amount = ?, category = ?, description = ? WHERE id = ?')
+        .run(newType, newAmount, newCategory, newDescription, financeId);
+      recomputeLedger(id, targetBalance);
+      db.prepare('INSERT INTO family_logs (family_id, user_id, action, target_user_id, detail) VALUES (?, ?, ?, ?, ?)')
+        .run(id, userId, 'finance_update', null,
+          JSON.stringify({ financeId, old: { type: rec.type, amount: rec.amount }, next: { type: newType, amount: newAmount } }));
+    });
+    result();
+
+    const family = db.prepare('SELECT balance FROM families WHERE id = ?').get(id);
+    res.json({ code: 0, message: '财务记录已更新', data: { balance: family.balance } });
+  } catch (err) {
+    if (err && err.message === '历史余额不足以支持该操作') {
+      return res.status(400).json({ code: 400, message: '该修改会导致历史余额为负，请检查金额与收支方向' });
+    }
+    console.error('更新财务记录失败:', err);
+    res.status(500).json({ code: 500, message: '更新财务记录失败' });
+  }
+};
+
+// 删除财务记录（族长/长老/管理员），删除后整账重算
+exports.deleteFinance = (req, res) => {
+  try {
+    const { id, financeId } = req.params;
+    const userId = req.user.id;
+
+    const member = db.prepare('SELECT * FROM family_members WHERE family_id = ? AND user_id = ?').get(id, userId);
+    const isAdmin = req.user.role_code === 'admin';
+    if (!member && !isAdmin) {
+      return res.status(403).json({ code: 403, message: '权限不足' });
+    }
+    if (!isAdmin && !['owner', 'elder'].includes(member.position)) {
+      return res.status(403).json({ code: 403, message: '仅族长和长老可操作财务' });
+    }
+
+    const rec = db.prepare('SELECT * FROM family_finance WHERE id = ? AND family_id = ?').get(financeId, id);
+    if (!rec) {
+      return res.status(404).json({ code: 404, message: '财务记录不存在' });
+    }
+
+    // 目标余额 = 当前余额 - 被删记录的收支影响（删除收入则余额减少，删除支出则余额增加）
+    const change = rec.type === 'income' ? Number(rec.amount) : -Number(rec.amount);
+    const famBal = db.prepare('SELECT balance FROM families WHERE id = ?').get(id);
+    const targetBalance = Math.round((Number(famBal.balance) - change) * 100) / 100;
+    if (targetBalance < -1e-6) {
+      return res.status(400).json({ code: 400, message: '删除该记录会使家族余额为负，无法删除' });
+    }
+
+    const result = db.transaction(() => {
+      db.prepare('DELETE FROM family_finance WHERE id = ?').run(financeId);
+      recomputeLedger(id, targetBalance);
+      db.prepare('INSERT INTO family_logs (family_id, user_id, action, target_user_id, detail) VALUES (?, ?, ?, ?, ?)')
+        .run(id, userId, 'finance_delete', null,
+          JSON.stringify({ financeId, type: rec.type, amount: rec.amount }));
+    });
+    result();
+
+    const family = db.prepare('SELECT balance FROM families WHERE id = ?').get(id);
+    res.json({ code: 0, message: '财务记录已删除', data: { balance: family.balance } });
+  } catch (err) {
+    if (err && err.message === '历史余额不足以支持该操作') {
+      return res.status(400).json({ code: 400, message: '删除该记录会导致历史余额为负，无法删除' });
+    }
+    console.error('删除财务记录失败:', err);
+    res.status(500).json({ code: 500, message: '删除财务记录失败' });
   }
 };
 
@@ -893,8 +1105,7 @@ exports.addFinance = (req, res) => {
 exports.getAnnouncements = (req, res) => {
   try {
     const { id } = req.params;
-    const { page = 1, pageSize = 10 } = req.query;
-    const offset = (Number(page) - 1) * Number(pageSize);
+    const { page, pageSize, offset } = pageParams(req, 10);
 
     const countSql = 'SELECT COUNT(*) as total FROM family_announcements WHERE family_id = ?';
     const { total } = db.prepare(countSql).get(id);
@@ -907,9 +1118,9 @@ exports.getAnnouncements = (req, res) => {
       ORDER BY fa.is_pinned DESC, fa.created_at DESC
       LIMIT ? OFFSET ?
     `;
-    const list = db.prepare(dataSql).all(id, Number(pageSize), offset);
+    const list = db.prepare(dataSql).all(id, pageSize, offset);
 
-    res.json({ code: 0, data: { list, total, page: Number(page), pageSize: Number(pageSize) } });
+    res.json({ code: 0, data: { list, total, page, pageSize } });
   } catch (err) {
     console.error('获取公告列表失败:', err);
     res.status(500).json({ code: 500, message: '获取公告列表失败' });
@@ -1010,8 +1221,7 @@ exports.deleteAnnouncement = (req, res) => {
 exports.getLogs = (req, res) => {
   try {
     const { id } = req.params;
-    const { page = 1, pageSize = 20 } = req.query;
-    const offset = (Number(page) - 1) * Number(pageSize);
+    const { page, pageSize, offset } = pageParams(req, 20);
 
     const countSql = 'SELECT COUNT(*) as total FROM family_logs WHERE family_id = ?';
     const { total } = db.prepare(countSql).get(id);
@@ -1025,9 +1235,9 @@ exports.getLogs = (req, res) => {
       ORDER BY fl.created_at DESC
       LIMIT ? OFFSET ?
     `;
-    const list = db.prepare(dataSql).all(id, Number(pageSize), offset);
+    const list = db.prepare(dataSql).all(id, pageSize, offset);
 
-    res.json({ code: 0, data: { list, total, page: Number(page), pageSize: Number(pageSize) } });
+    res.json({ code: 0, data: { list, total, page, pageSize } });
   } catch (err) {
     console.error('获取操作日志失败:', err);
     res.status(500).json({ code: 500, message: '获取操作日志失败' });
@@ -1040,7 +1250,7 @@ exports.myFamily = (req, res) => {
     const userId = req.user.id;
 
     const member = db.prepare(`
-      SELECT fm.*, f.name, f.code, f.description, f.avatar, f.status,
+      SELECT fm.*, f.name, f.name AS family_name, f.code, f.description, f.avatar, f.status,
         f.balance, f.max_members, f.join_mode, f.owner_id,
         (SELECT COUNT(*) FROM family_members WHERE family_id = f.id) as member_count
       FROM family_members fm
@@ -1142,6 +1352,11 @@ exports.addMember = (req, res) => {
       }
     }
 
+    // 父节点必须属于同一家族
+    if (parent_id && !isValidParent(id, parent_id)) {
+      return res.status(400).json({ code: 400, message: '父节点不存在或不属于该家族' });
+    }
+
     // ========== 字辈自动推算 ==========
     let computedGenerationOrder = 0;
     let computedGenerationChar = '';
@@ -1231,19 +1446,22 @@ exports.createInvite = (req, res) => {
 
     // 计算过期时间
     let expiresAt = null;
-    if (expiresInDays && Number(expiresInDays) > 0) {
+    const days = parseInt(expiresInDays, 10);
+    if (days > 0) {
       const d = new Date();
-      d.setDate(d.getDate() + Number(expiresInDays));
+      d.setDate(d.getDate() + days);
       expiresAt = d.toISOString();
     }
+    // 使用次数限制规范化（0 = 不限次）
+    const maxUsesN = Math.max(0, parseInt(maxUses, 10) || 0);
 
     db.prepare(`
       INSERT INTO family_invites (family_id, code, created_by, max_uses, expires_at)
       VALUES (?, ?, ?, ?, ?)
-    `).run(id, code, operatorId, maxUses || 0, expiresAt);
+    `).run(id, code, operatorId, maxUsesN, expiresAt);
 
     db.prepare('INSERT INTO family_logs (family_id, user_id, action, detail) VALUES (?, ?, ?, ?)')
-      .run(id, operatorId, 'create_invite', JSON.stringify({ code, maxUses, expiresInDays }));
+      .run(id, operatorId, 'create_invite', JSON.stringify({ code, maxUses: maxUsesN, expiresInDays: days }));
 
     res.json({
       code: 0,
@@ -1253,6 +1471,56 @@ exports.createInvite = (req, res) => {
   } catch (err) {
     console.error('生成邀请失败:', err);
     res.status(500).json({ code: 500, message: '生成邀请失败' });
+  }
+};
+
+// 邀请列表（族长/长老查看，含状态与剩余次数）
+exports.listInvites = (req, res) => {
+  try {
+    const { id } = req.params;
+    const rows = db.prepare(`
+      SELECT i.id, i.code, i.max_uses, i.use_count, i.expires_at, i.created_at,
+             u.nickname AS creator_nickname
+      FROM family_invites i
+      LEFT JOIN users u ON i.created_by = u.id
+      WHERE i.family_id = ?
+      ORDER BY i.created_at DESC
+      LIMIT 50
+    `).all(id);
+    const now = Date.now();
+    const data = rows.map(r => {
+      const expired = !!r.expires_at && now > new Date(r.expires_at).getTime();
+      const used = r.max_uses > 0 && r.use_count >= r.max_uses;
+      return {
+        ...r,
+        status: expired ? 'expired' : used ? 'used' : 'active',
+        remaining: r.max_uses > 0 ? Math.max(0, r.max_uses - r.use_count) : -1,
+        url: `/invite/${r.code}`
+      };
+    });
+    res.json({ code: 0, data });
+  } catch (err) {
+    console.error('获取邀请列表失败:', err);
+    res.status(500).json({ code: 500, message: '获取邀请列表失败' });
+  }
+};
+
+// 撤销邀请（族长/长老可操作）
+exports.revokeInvite = (req, res) => {
+  try {
+    const { id, inviteId } = req.params;
+    const operatorId = req.user.id;
+    const invite = db.prepare('SELECT * FROM family_invites WHERE id = ? AND family_id = ?').get(inviteId, id);
+    if (!invite) {
+      return res.status(404).json({ code: 404, message: '邀请不存在' });
+    }
+    db.prepare('DELETE FROM family_invites WHERE id = ?').run(inviteId);
+    db.prepare('INSERT INTO family_logs (family_id, user_id, action, detail) VALUES (?, ?, ?, ?)')
+      .run(id, operatorId, 'revoke_invite', JSON.stringify({ code: invite.code }));
+    res.json({ code: 0, message: '邀请已撤销' });
+  } catch (err) {
+    console.error('撤销邀请失败:', err);
+    res.status(500).json({ code: 500, message: '撤销邀请失败' });
   }
 };
 
@@ -1439,6 +1707,10 @@ exports.updateMemberProfileById = (req, res) => {
 
     if (req.body.parent_id !== undefined) {
       const newParentId = req.body.parent_id || null;
+      // 父节点必须属于同一家族
+      if (newParentId && !isValidParent(target.family_id, newParentId)) {
+        return res.status(400).json({ code: 400, message: '父节点不存在或不属于该家族' });
+      }
       // 循环引用检测
       if (newParentId && wouldCreateCycle(target.family_id, Number(memberId), newParentId)) {
         return res.status(400).json({ code: 400, message: '不能将成员挂到自己的后代节点下，这会导致族谱树循环引用' });
@@ -1506,9 +1778,11 @@ exports.removeMemberById = (req, res) => {
     if (!isAdmin && operator.position === 'elder' && target.position === 'elder') {
       return res.status(403).json({ code: 403, message: '长老不能移除其他长老' });
     }
+    // 有子女节点的成员不能直接移除，避免族谱树断裂成孤儿根
+    if (memberHasChildren(target.family_id, memberId)) {
+      return res.status(400).json({ code: 400, message: '该成员名下有子女/后代记录，无法直接移除；请先调整其子女的父节点归属' });
+    }
 
-    // 先解除子节点的 parent_id 引用
-    db.prepare('UPDATE family_members SET parent_id = NULL WHERE parent_id = ?').run(memberId);
     db.prepare('DELETE FROM family_members WHERE id = ?').run(memberId);
 
     db.prepare('INSERT INTO family_logs (family_id, user_id, action, target_user_id) VALUES (?, ?, ?, ?)')

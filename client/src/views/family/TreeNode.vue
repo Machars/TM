@@ -109,7 +109,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onBeforeUnmount, nextTick, watch } from 'vue'
+import { ref, computed, inject, onMounted, onBeforeUnmount, nextTick, watch } from 'vue'
 import { ArrowDown, ArrowUp, Lock } from '@element-plus/icons-vue'
 import TreeNode from './TreeNode.vue'
 
@@ -201,7 +201,18 @@ const avatarBgColor = computed(() => {
   return avatarColors[hash % avatarColors.length]
 })
 
-const expanded = defineModel({ default: true })
+// 展开状态统一由 FamilyTree 的 expandedMap 管理（provide/inject，键为成员 id），
+// 深层节点读写同一份 map，折叠状态可持久，collapseAll/expandAll 全局生效
+const expandedMap = inject('expandedMap', null)
+const expanded = computed({
+  get: () => (expandedMap ? expandedMap[props.node.id] ?? true : true),
+  set: (v) => { if (expandedMap) expandedMap[props.node.id] = v }
+})
+
+// 点击节点展开/收起
+function toggleExpand() {
+  expanded.value = !expanded.value
+}
 
 // ===== 动态水平连接线：用 JS 测量子节点实际位置，消除两侧"刺" =====
 const treeChildrenRef = ref(null)

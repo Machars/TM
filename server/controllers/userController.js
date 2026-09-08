@@ -121,7 +121,29 @@ function deleteUser(req, res) {
     return res.status(400).json({ code: 400, message: '不能删除自己' });
   }
 
-  db.prepare('DELETE FROM users WHERE id = ?').run(id);
+  // 家族族长不能直接删除：families.owner_id 外键无级联，须先转移/解散
+  const owning = db.prepare('SELECT id, name FROM families WHERE owner_id = ?').get(id);
+  if (owning) {
+    return res.status(400).json({
+      code: 400,
+      message: `该用户是家族「${owning.name}」的族长，请先解散家族或将族长转让给他人后再删除`
+    });
+  }
+
+  try {
+    db.prepare('DELETE FROM users WHERE id = ?').run(id);
+  } catch (err) {
+    // 家族日志/公告/财务等外键无级联时给出友好提示，不再抛 500
+    if (err && err.code === 'SQLITE_CONSTRAINT_FOREIGNKEY') {
+      return res.status(400).json({
+        code: 400,
+        message: '该用户存在家族档案/操作日志等关联数据，无法直接删除；如仅需停用账号，请使用「禁用」功能'
+      });
+    }
+    console.error('删除用户失败:', err);
+    return res.status(500).json({ code: 500, message: '删除用户失败' });
+  }
+
   res.json({ code: 0, message: '删除成功' });
 }
 

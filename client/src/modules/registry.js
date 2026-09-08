@@ -7,9 +7,16 @@ function enabled(name) {
   return MODULES.includes(name)
 }
 
-// ===== 导航菜单项（PublicLayout 顶部导航） =====
+// ===== 导航菜单项（PublicLayout 顶部导航，仅登录用户可见） =====
 // 仓储已归入后台管理，不在此处显示
-export const navItems = []
+export const navItems = [
+  ...(enabled('match')
+    ? [
+        { path: '/match', to: '/match/plaza', icon: '💘', label: '相亲广场' },
+        { path: '/match/me', to: '/match/me', icon: '💌', label: '我的缘分' }
+      ]
+    : [])
+]
 
 // ===== 路由注册器 =====
 // 返回应注册的路由模块名称列表

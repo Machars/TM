@@ -23,7 +23,7 @@
           <el-input v-model="form.name" placeholder="请输入家族名称，如：李氏·陇西堂" maxlength="30" show-word-limit />
         </el-form-item>
         <el-form-item label="唯一标识" prop="code">
-          <el-input v-model="form.code" placeholder="英文字母和数字，如：lee-longxi" maxlength="30" show-word-limit>
+          <el-input v-model="form.code" placeholder="以字母开头的字母/数字/下划线，如：lee_longxi" maxlength="30" show-word-limit>
             <template #prepend>@</template>
           </el-input>
           <div class="form-tip">标识将作为家族的唯一识别码，创建后不可修改</div>
@@ -128,7 +128,7 @@ const rules = {
   ],
   code: [
     { required: true, message: '请输入唯一标识', trigger: 'blur' },
-    { pattern: /^[a-zA-Z][a-zA-Z0-9_]{2,29}$/, message: '以字母开头，3-30位字母数字下划线', trigger: 'blur' }
+    { pattern: /^[a-zA-Z][a-zA-Z0-9_]{2,29}$/, message: '以字母开头，仅含字母/数字/下划线，共3-30位（不含连字符）', trigger: 'blur' }
   ]
 }
 
@@ -139,8 +139,20 @@ async function handleCreate() {
   submitting.value = true
   try {
     await familyApi.create(form)
-    ElMessage.success('家族创建成功！您已成为族长')
-    router.push('/families')
+    // 创建成功后查询新家族 id 并跳转其概览页，便于族长立即完善信息
+    let familyId = null
+    try {
+      const my = await familyApi.myFamily()
+      if (my.code === 0 && my.data && my.data.family_id) {
+        familyId = my.data.family_id
+      }
+    } catch { /* myFamily 查询失败则退回广场 */ }
+    ElMessage.success('家族创建成功，您已成为族长')
+    if (familyId) {
+      router.push(`/families/${familyId}/overview`)
+    } else {
+      router.push('/families')
+    }
   } catch { /* handled by interceptor */ }
   finally { submitting.value = false }
 }

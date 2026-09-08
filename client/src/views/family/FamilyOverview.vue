@@ -45,7 +45,7 @@
               <span>{{ ann.title }}</span>
               <span class="ann-time">{{ ann.created_at }}</span>
             </div>
-            <p class="ann-content">{{ ann.content }}</p>
+            <p class="ann-content" v-html="safeHtml(ann.content)"></p>
           </div>
         </el-card>
 
@@ -71,10 +71,12 @@
           </template>
           <div class="quick-actions">
             <el-button v-if="!myMember && !isLoggedIn" type="primary" @click="router.push('/login')">📝 登录加入</el-button>
-            <el-button v-if="!myMember && isLoggedIn" type="primary" @click="$emit('apply-join')">📝 申请加入</el-button>
-            <el-button v-if="myMember && myMember.position !== 'owner'" type="danger" plain>🚪 退出家族</el-button>
+            <el-button v-if="!myMember && isLoggedIn" type="primary" @click="$emit('apply-join')">
+              📝 {{ family.join_mode === 'free' ? '立即加入' : '申请加入' }}
+            </el-button>
+            <el-button v-if="myMember && myMember.position !== 'owner'" type="danger" plain @click="handleLeave">🚪 退出家族</el-button>
             <el-button v-if="canEdit" type="success" @click="router.push(`/families/${familyId}/settings`)">⚙️ 家族设置</el-button>
-            <el-button v-if="hasPerm('family:announcement:write') && myMember" @click="router.push(`/families/${familyId}/announcements`)">📢 发布公告</el-button>
+            <el-button v-if="isAnnounceManager" @click="router.push(`/families/${familyId}/announcements`)">📢 发布公告</el-button>
           </div>
         </el-card>
       </el-col>
@@ -85,8 +87,10 @@
 <script setup>
 import { ref, inject, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { familyApi } from '../../api'
 import { useUserStore } from '../../stores/user'
+import { safeHtml } from '../../utils/sanitizeHtml'
 
 defineEmits(['apply-join'])
 
@@ -100,13 +104,27 @@ const props = defineProps({
 const router = useRouter()
 const userStore = useUserStore()
 const familyId = inject('familyId')
-const hasPerm = inject('hasPerm')
 const canEdit = inject('canEdit')
+
+// 公告发布入口：与后端一致，仅族长/长老可见
+const isAnnounceManager = computed(() =>
+  !!props.myMember && ['owner', 'elder'].includes(props.myMember.position)
+)
 
 const family = props.family
 const myMember = props.myMember
 const isLoggedIn = computed(() => userStore.isLoggedIn)
 const announcements = ref(props.family?.announcements || [])
+
+async function handleLeave() {
+  try {
+    await ElMessageBox.confirm('确定要退出该家族吗？', '提示', { type: 'warning' })
+    await familyApi.leave(familyId.value)
+    ElMessage.success('已退出家族')
+    props.refreshFamily?.()
+    props.refreshMyMember?.()
+  } catch { /* 用户取消或后端拒绝（如名下有子女），错误已由拦截器提示 */ }
+}
 
 onMounted(async () => {
   // 如果 family 已有 announcements（来自 publicDetail），直接使用；否则登录后获取

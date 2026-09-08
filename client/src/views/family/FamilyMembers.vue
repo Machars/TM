@@ -26,7 +26,7 @@
 
     <!-- 成员卡片墙 -->
     <div class="member-cards" v-if="members.length > 0">
-      <div v-for="m in members" :key="m.user_id" class="member-card">
+      <div v-for="m in members" :key="m.id" class="member-card">
         <div class="member-avatar">
           <el-avatar :size="56" :style="{ backgroundColor: avatarColor(m.user_id) }">
             {{ (m.real_name || m.nickname || m.username || '?')[0] }}
@@ -52,23 +52,43 @@
           <el-button size="small" text type="success" @click="handlePrivateChat(m)" v-if="m.user_id && myMember && m.user_id !== userStore.user?.id">💬 私聊</el-button>
           <el-button size="small" text type="primary" @click="$emit('view-profile', m)">📋 档案</el-button>
         </div>
-        <div class="member-actions" v-if="canManage && myMember">
-          <template v-if="myMember.position === 'owner' && m.position !== 'owner'">
+        <!-- 管理操作：非本人卡片才显示；按成员类型分流 -->
+        <div class="member-actions" v-if="canManage && myMember && Number(m.user_id) !== Number(myMember.user_id)">
+          <!-- 有账号成员（非族长本人）：任命/降职/转让仅族长；踢出：族长可踢任何人、长老可踢普通成员 -->
+          <template v-if="m.user_id && m.position !== 'owner'">
             <el-dropdown trigger="click">
               <el-button size="small">管理</el-button>
               <template #dropdown>
                 <el-dropdown-menu>
-                  <el-dropdown-item v-if="m.position !== 'elder'" @click="handleSetPosition(m, 'elder')">
-                    🌟 任命为长老
-                  </el-dropdown-item>
-                  <el-dropdown-item v-else @click="handleSetPosition(m, 'member')">
-                    👤 取消长老
-                  </el-dropdown-item>
-                  <el-dropdown-item @click="handleTransferOwner(m)" divided>
-                    👑 转让族长
-                  </el-dropdown-item>
-                  <el-dropdown-item @click="handleKick(m)" divided style="color: #f56c6c;">
+                  <template v-if="myMember.position === 'owner'">
+                    <el-dropdown-item v-if="m.position !== 'elder'" @click="handleSetPosition(m, 'elder')">
+                      🌟 任命为长老
+                    </el-dropdown-item>
+                    <el-dropdown-item v-else @click="handleSetPosition(m, 'member')">
+                      👤 取消长老
+                    </el-dropdown-item>
+                    <el-dropdown-item @click="handleTransferOwner(m)" divided>
+                      👑 转让族长
+                    </el-dropdown-item>
+                  </template>
+                  <el-dropdown-item
+                    v-if="myMember.position === 'owner' || (myMember.position === 'elder' && m.position !== 'elder')"
+                    @click="handleKick(m)" divided style="color: #f56c6c;"
+                  >
                     🚫 踢出家族
+                  </el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
+          </template>
+          <!-- 纯族谱记录成员（无账号）：只提供「移除档案」，按成员记录 id 操作 -->
+          <template v-else-if="!m.user_id">
+            <el-dropdown trigger="click">
+              <el-button size="small">管理</el-button>
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item @click="handleRemoveRecord(m)" style="color: #f56c6c;">
+                    🗑 移除档案
                   </el-dropdown-item>
                 </el-dropdown-menu>
               </template>
@@ -124,7 +144,7 @@
 </template>
 
 <script setup>
-import { ref, computed, inject, onMounted } from 'vue'
+import { ref, computed, inject, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { familyApi, chatApi } from '../../api'
@@ -145,7 +165,6 @@ const props = defineProps({
 })
 
 const familyId = inject('familyId')
-const hasPerm = inject('hasPerm')
 
 const members = ref([])
 const applications = ref([])
@@ -190,7 +209,8 @@ function avatarColor(userId) {
 
 const canManage = computed(() => {
   if (!props.myMember) return false
-  return ['owner', 'elder'].includes(props.myMember.position) || hasPerm('family:member:write')
+  // 与后端一致：管理类操作仅族长/长老可用（避免全局权限与族内身份口径漂移）
+  return ['owner', 'elder'].includes(props.myMember.position)
 })
 
 async function fetchMembers() {
@@ -215,6 +235,22 @@ async function fetchLogs() {
   } catch { /* ignore */ }
 }
 
+// 管理类操作结束后统一刷新成员列表与申请列表（成功/失败都调用，保证与后端数据一致）
+function refreshAfterManage() {
+  fetchMembers()
+  fetchApplications()
+  props.refreshFamily?.()
+}
+
+// 跨组件刷新信号：MemberProfile 保存档案成功后广播，本页面（当前打开的成员列表）监听后重新拉取
+const MEMBERS_UPDATED_EVENT = 'family:members-updated'
+function onMembersUpdated(e) {
+  // 仅处理当前家族的信号（detail 为空或家族一致时都刷新，兼容不同页面）
+  if (e.detail == null || Number(e.detail) === Number(familyId.value)) {
+    fetchMembers()
+  }
+}
+
 // 审批加入申请
 async function handleApprove(app, action) {
   try {
@@ -226,54 +262,93 @@ async function handleApprove(app, action) {
   } catch { /* handled */ }
 }
 
-// 踢出成员
+// 踢出成员（有账号成员）
 async function handleKick(member) {
   try {
     await familyApi.kickMember(familyId.value, member.user_id)
     ElMessage.success('已踢出成员')
-    fetchMembers()
-    props.refreshFamily()
-  } catch { /* handled */ }
+  } catch {
+    // request.js 已统一弹出后端错误（如：该成员名下有子女时返回 400）
+  } finally {
+    refreshAfterManage()
+  }
 }
 
-// 任命
+// 移除纯族谱记录成员档案（无账号成员，按成员记录 id 删除）
+async function handleRemoveRecord(member) {
+  try {
+    const { ElMessageBox } = await import('element-plus')
+    await ElMessageBox.confirm(
+      `确定移除「${member.real_name || member.nickname || member.username || '未名'}」的族谱档案吗？`,
+      '移除档案', { type: 'warning', confirmButtonText: '确认移除' }
+    )
+  } catch {
+    return // 用户取消
+  }
+  try {
+    await familyApi.removeMemberById(member.id)
+    ElMessage.success('已移除档案')
+  } catch {
+    // request.js 已统一弹出后端错误（如：该成员名下有子女时返回 400）
+  } finally {
+    refreshAfterManage()
+  }
+}
+
+// 任命/降职（有账号成员）
 async function handleSetPosition(member, position) {
   try {
     await familyApi.setPosition(familyId.value, member.user_id, { position })
     ElMessage.success('身份调整成功')
-    fetchMembers()
-  } catch { /* handled */ }
+  } catch {
+    // request.js 已统一弹出后端错误
+  } finally {
+    refreshAfterManage()
+  }
 }
 
-// 转让族长
+// 转让族长（有账号成员）
 async function handleTransferOwner(member) {
   try {
     const { ElMessageBox } = await import('element-plus')
     await ElMessageBox.confirm(`确定将族长转让给「${member.nickname || member.username}」吗？转让后您的身份将变为普通成员。`, '转让族长', {
       type: 'warning', confirmButtonText: '确认转让'
     })
+  } catch {
+    return // 用户取消，不刷新
+  }
+  try {
     await familyApi.transferOwner(familyId.value, member.user_id)
     ElMessage.success('族长转让成功')
-    fetchMembers()
-    props.refreshFamily()
     props.refreshMyMember()
-  } catch { /* cancelled */ }
+  } catch {
+    // request.js 已统一弹出后端错误
+  } finally {
+    refreshAfterManage()
+  }
 }
 
 function onMemberAdded() {
   showAddMember.value = false
   fetchMembers()
-  fetchLogs()
+  if (canManage.value) fetchLogs()
   props.refreshFamily?.()
 }
 
 // Expose for template
-defineExpose({ handleKick, handleSetPosition, handleTransferOwner, fetchMembers })
+defineExpose({ handleKick, handleRemoveRecord, handleSetPosition, handleTransferOwner, fetchMembers })
 
 onMounted(() => {
   fetchMembers()
   fetchApplications()
-  fetchLogs()
+  // 最近动态(日志)接口仅族长/长老可读，普通成员不请求以免触发 403
+  if (canManage.value) fetchLogs()
+  // 监听 MemberProfile 档案保存后的跨组件刷新信号
+  window.addEventListener(MEMBERS_UPDATED_EVENT, onMembersUpdated)
+})
+
+onUnmounted(() => {
+  window.removeEventListener(MEMBERS_UPDATED_EVENT, onMembersUpdated)
 })
 </script>
 

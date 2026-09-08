@@ -904,4 +904,171 @@ db.exec(`CREATE TABLE IF NOT EXISTS shop_cs_messages (
 try { db.exec('CREATE INDEX IF NOT EXISTS idx_scs_msg_session ON shop_cs_messages(session_id, created_at)'); } catch {}
 console.log('[DB] shop_cs_messages 表已就绪');
 
+// ==================== 相亲广场模块建表 ====================
+
+// 相亲档案：用户主动开通，展示用于相亲的信息（族谱隐私字段不在此处暴露）
+db.exec(`CREATE TABLE IF NOT EXISTS match_profiles (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL UNIQUE,
+  family_id INTEGER NOT NULL,
+  name TEXT DEFAULT '',                 -- 展示名（族名或化名）
+  gender TEXT DEFAULT '',               -- 本人性别 male/female
+  birth_date TEXT DEFAULT '',           -- 出生日期（YYYY-MM-DD 或 YYYY），用于计算年龄
+  height_cm INTEGER,
+  education TEXT DEFAULT '',            -- 学历
+  occupation TEXT DEFAULT '',           -- 职业
+  city TEXT DEFAULT '',                 -- 现居城市
+  hometown TEXT DEFAULT '',             -- 家乡（与家族地区对应）
+  introduce TEXT DEFAULT '',            -- 自我介绍
+  target_gender TEXT DEFAULT 'any',     -- 想找：male/female/any
+  target_min_age INTEGER DEFAULT 0,
+  target_max_age INTEGER DEFAULT 100,
+  status INTEGER DEFAULT 1,             -- 1=开放 0=下架
+  opened_at DATETIME,
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+  FOREIGN KEY (family_id) REFERENCES families(id) ON DELETE CASCADE
+)`);
+console.log('[DB] match_profiles 表已就绪');
+
+// 相亲互赞（一方点"感兴趣"；双方都有记录即视为匹配）
+db.exec(`CREATE TABLE IF NOT EXISTS match_likes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  from_user_id INTEGER NOT NULL,
+  to_user_id INTEGER NOT NULL,
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE (from_user_id, to_user_id),
+  FOREIGN KEY (from_user_id) REFERENCES users(id) ON DELETE CASCADE,
+  FOREIGN KEY (to_user_id) REFERENCES users(id) ON DELETE CASCADE
+)`);
+try { db.exec('CREATE INDEX IF NOT EXISTS idx_match_likes_to ON match_likes(to_user_id)'); } catch {}
+console.log('[DB] match_likes 表已就绪');
+
+// 拉黑（互相不可见/不可赞）
+db.exec(`CREATE TABLE IF NOT EXISTS match_blocks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  from_user_id INTEGER NOT NULL,
+  to_user_id INTEGER NOT NULL,
+  reason TEXT DEFAULT '',
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE (from_user_id, to_user_id),
+  FOREIGN KEY (from_user_id) REFERENCES users(id) ON DELETE CASCADE,
+  FOREIGN KEY (to_user_id) REFERENCES users(id) ON DELETE CASCADE
+)`);
+console.log('[DB] match_blocks 表已就绪');
+
+// 举报记录（防骚扰，由管理员/族长处理，先做记录）
+db.exec(`CREATE TABLE IF NOT EXISTS match_reports (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  reporter_id INTEGER NOT NULL,
+  target_user_id INTEGER NOT NULL,
+  reason TEXT DEFAULT '',
+  detail TEXT DEFAULT '',
+  status TEXT DEFAULT 'pending' CHECK(status IN ('pending','processed','dismissed')),
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY (reporter_id) REFERENCES users(id) ON DELETE CASCADE,
+  FOREIGN KEY (target_user_id) REFERENCES users(id) ON DELETE CASCADE
+)`);
+console.log('[DB] match_reports 表已就绪');
+
+// ==================== 相亲评价（Phase 2） ====================
+
+// 同族评价：同族成员对本族相亲档案的品行评价（一人一评；可被族长/长老核实背书）
+db.exec(`CREATE TABLE IF NOT EXISTS match_reviews (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  target_user_id INTEGER NOT NULL,          -- 被评价的族人（同族相亲档案主人）
+  reviewer_id INTEGER NOT NULL,             -- 评价者（须与被评价者同族）
+  family_id INTEGER NOT NULL,
+  rating INTEGER DEFAULT 5,                 -- 1-5 分
+  tags TEXT DEFAULT '[]',                   -- JSON 标签数组（白名单）
+  comment TEXT DEFAULT '',
+  endorsed_by INTEGER,                      -- 族长/长老核实背书人
+  endorsed_at DATETIME,
+  appealed INTEGER DEFAULT 0,               -- 被评价人是否已申诉
+  status INTEGER DEFAULT 1,                 -- 1=有效 0=已删除
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE (target_user_id, reviewer_id),
+  FOREIGN KEY (target_user_id) REFERENCES users(id) ON DELETE CASCADE,
+  FOREIGN KEY (reviewer_id) REFERENCES users(id) ON DELETE CASCADE,
+  FOREIGN KEY (family_id) REFERENCES families(id) ON DELETE CASCADE,
+  FOREIGN KEY (endorsed_by) REFERENCES users(id)
+)`);
+try { db.exec('CREATE INDEX IF NOT EXISTS idx_match_rev_target ON match_reviews(target_user_id, status)'); } catch {}
+console.log('[DB] match_reviews 表已就绪');
+
+// ==================== 相亲模块增强（Phase 3） ====================
+
+// match_profiles 增加"家长严选"字段（家长为成年子女代发档案）
+try { db.exec(`ALTER TABLE match_profiles ADD COLUMN is_parent INTEGER DEFAULT 0`); } catch {}
+try { db.exec(`ALTER TABLE match_profiles ADD COLUMN child_user_id INTEGER`); } catch {}
+try { db.exec(`ALTER TABLE match_profiles ADD COLUMN child_name TEXT DEFAULT ''`); } catch {}
+try { db.exec(`ALTER TABLE match_profiles ADD COLUMN child_birth_date TEXT DEFAULT ''`); } catch {}
+try { db.exec(`ALTER TABLE match_profiles ADD COLUMN child_relation TEXT DEFAULT ''`); } catch {}
+try { db.exec(`ALTER TABLE match_profiles ADD COLUMN child_consent INTEGER DEFAULT 0`); } catch {}
+
+// 相亲档案：媒体与深度资料（个人展示/三观/相亲要求等）
+try { db.exec(`ALTER TABLE match_profiles ADD COLUMN photos TEXT DEFAULT '[]'`); } catch {}
+try { db.exec(`ALTER TABLE match_profiles ADD COLUMN audio_url TEXT DEFAULT ''`); } catch {}
+try { db.exec(`ALTER TABLE match_profiles ADD COLUMN video_url TEXT DEFAULT ''`); } catch {}
+try { db.exec(`ALTER TABLE match_profiles ADD COLUMN hobbies TEXT DEFAULT ''`); } catch {}
+try { db.exec(`ALTER TABLE match_profiles ADD COLUMN showcase TEXT DEFAULT ''`); } catch {}
+try { db.exec(`ALTER TABLE match_profiles ADD COLUMN worldview TEXT DEFAULT ''`); } catch {}
+try { db.exec(`ALTER TABLE match_profiles ADD COLUMN partner_reqs TEXT DEFAULT ''`); } catch {}
+
+// 跨族联谊活动
+db.exec(`CREATE TABLE IF NOT EXISTS match_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  creator_id INTEGER NOT NULL,
+  family_id INTEGER,
+  creator_family_name TEXT DEFAULT '',
+  title TEXT NOT NULL,
+  city TEXT DEFAULT '',
+  address TEXT DEFAULT '',
+  starts_at TEXT DEFAULT '',
+  duration_min INTEGER DEFAULT 120,
+  capacity INTEGER DEFAULT 40,
+  description TEXT DEFAULT '',
+  status TEXT DEFAULT 'open' CHECK(status IN ('open','closed')),
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY (creator_id) REFERENCES users(id) ON DELETE CASCADE,
+  FOREIGN KEY (family_id) REFERENCES families(id) ON DELETE SET NULL
+)`);
+console.log('[DB] match_events 表已就绪');
+
+// 活动报名
+db.exec(`CREATE TABLE IF NOT EXISTS match_event_participants (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  event_id INTEGER NOT NULL,
+  user_id INTEGER NOT NULL,
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE (event_id, user_id),
+  FOREIGN KEY (event_id) REFERENCES match_events(id) ON DELETE CASCADE,
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+)`);
+try { db.exec('CREATE INDEX IF NOT EXISTS idx_mep_user ON match_event_participants(user_id)'); } catch {}
+console.log('[DB] match_event_participants 表已就绪');
+
+// 喜事闭环：互赞匹配 → 订婚登记 → 双方确认 → 发布联姻喜讯
+db.exec(`CREATE TABLE IF NOT EXISTS match_unions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_a INTEGER NOT NULL,
+  user_b INTEGER NOT NULL,
+  status TEXT DEFAULT 'pending' CHECK(status IN ('pending','confirmed','cancelled')),
+  requested_by INTEGER NOT NULL,
+  confirmed_by INTEGER,
+  announced_at DATETIME,
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE (user_a, user_b),
+  FOREIGN KEY (user_a) REFERENCES users(id) ON DELETE CASCADE,
+  FOREIGN KEY (user_b) REFERENCES users(id) ON DELETE CASCADE,
+  FOREIGN KEY (requested_by) REFERENCES users(id),
+  FOREIGN KEY (confirmed_by) REFERENCES users(id)
+)`);
+try { db.exec('CREATE INDEX IF NOT EXISTS idx_match_union_b ON match_unions(user_b)'); } catch {}
+console.log('[DB] match_unions 表已就绪');
+
 module.exports = db;

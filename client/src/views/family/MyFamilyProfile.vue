@@ -179,7 +179,7 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, inject, onMounted } from 'vue'
+import { ref, reactive, computed, inject, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Edit, InfoFilled } from '@element-plus/icons-vue'
 import { familyApi } from '../../api'
@@ -324,7 +324,21 @@ async function handleSave() {
   finally { saving.value = false }
 }
 
-onMounted(fetchMember)
+// myMember 是 FamilyHome 异步拉到后作为 props 传入的：
+// 就绪且属于当前家族时才拉取档案，避免页面挂载时 myMember 尚为 null 导致永久空白
+watch(
+  () => props.myMember,
+  (m) => {
+    if (m && familyId && Number(m.family_id) === Number(familyId.value)) {
+      fetchMember()
+    } else {
+      // 未加入 / 身份属于其他家族时，清空档案并展示既有空态
+      member.value = null
+      loading.value = false
+    }
+  },
+  { immediate: true }
+)
 </script>
 
 <style scoped>

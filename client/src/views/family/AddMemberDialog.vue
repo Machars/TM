@@ -271,21 +271,26 @@ watch(visible, (v) => {
 
 // 远程搜索用户
 let searchTimer = null
+let searchSeq = 0
 async function searchUsers(query) {
   if (!query || query.length < 1) {
     userOptions.value = []
     return
   }
   clearTimeout(searchTimer)
+  const mySeq = ++searchSeq
   searchTimer = setTimeout(async () => {
     searching.value = true
     try {
       const res = await userApi.getList({ keyword: query, page: 1, pageSize: 20 })
-      userOptions.value = res.data?.list || []
+      // 丢弃过期响应，避免慢响应覆盖最新关键字的结果
+      if (mySeq === searchSeq) {
+        userOptions.value = res.data?.list || []
+      }
     } catch {
-      userOptions.value = []
+      if (mySeq === searchSeq) userOptions.value = []
     } finally {
-      searching.value = false
+      if (mySeq === searchSeq) searching.value = false
     }
   }, 300)
 }

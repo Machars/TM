@@ -1,5 +1,6 @@
 <template>
-  <div class="settings-page">
+  <div class="settings-page" v-loading="!accessReady">
+    <template v-if="accessReady">
     <el-card shadow="never" class="mb-16">
       <template #header>
         <div class="card-header">⚙️ 基本信息</div>
@@ -155,26 +156,24 @@
       </el-form>
     </el-card>
 
-    <!-- 危险操作 -->
-    <el-card shadow="never">
+    <!-- 危险操作（仅族长/管理员可见） -->
+    <el-card v-if="canManage" shadow="never">
       <template #header>
         <div class="card-header" style="color: #f56c6c;">⚠️ 危险操作</div>
       </template>
       <p class="text-secondary mb-16">解散家族将删除所有成员关系和相关数据，此操作<span style="color: #f56c6c;">不可恢复</span>。</p>
-      <el-popconfirm title="确定要解散该家族吗？此操作不可逆！" confirm-button-text="确认解散" confirm-button-type="danger" @confirm="handleDisband">
-        <template #reference>
-          <el-button type="danger" :loading="disbandLoading">💥 解散家族</el-button>
-        </template>
-      </el-popconfirm>
+      <el-button type="danger" :loading="disbandLoading" @click="handleDisband">💥 解散家族</el-button>
     </el-card>
+    </template>
   </div>
 </template>
 
 <script setup>
-import { ref, reactive, inject, watch, computed } from 'vue'
+import { ref, reactive, inject, watch, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { familyApi } from '../../api'
+import { useUserStore } from '../../stores/user'
 
 const props = defineProps({
   family: Object,
@@ -184,6 +183,7 @@ const props = defineProps({
 })
 
 const router = useRouter()
+const userStore = useUserStore()
 const familyId = inject('familyId')
 
 const basicFormRef = ref(null)
@@ -221,6 +221,62 @@ const cultureForm = reactive({
 const cultureLoading = ref(false)
 
 const disbandLoading = ref(false)
+
+// 页面级权限：仅族长（owner）或管理员可进入设置页并进行管理/解散操作
+const canManage = computed(() => {
+  return (props.myMember && props.myMember.position === 'owner') || userStore.roleCode === 'admin'
+})
+
+// 权限自检通过前不渲染页面内容，防止普通成员直达 URL 看到编辑表单
+const accessReady = ref(false)
+
+// 页面级权限自检：非族长/管理员则提示并跳回概览页
+let accessChecked = false // 仅允许判定一次，避免竞态下重复弹窗/跳转
+async function checkAccess() {
+  // 管理员直接放行
+  if (userStore.roleCode === 'admin') { accessReady.value = true; accessChecked = true; return }
+  // 未登录用户不可能具备族长身份，直接拦截
+  if (!userStore.isLoggedIn) {
+    if (!accessChecked) {
+      accessChecked = true
+      ElMessage.warning('请先登录')
+      router.replace(`/families/${familyId.value}/overview`)
+    }
+    return
+  }
+  // 父组件已注入成员信息：直接按 position 判断
+  if (props.myMember) {
+    if (props.myMember.position === 'owner') {
+      if (!accessChecked) { accessChecked = true; accessReady.value = true }
+    } else {
+      if (!accessChecked) {
+        accessChecked = true
+        ElMessage.error('您没有权限访问家族设置')
+        router.replace(`/families/${familyId.value}/overview`)
+      }
+    }
+    return
+  }
+  // myMember 可能晚于本页挂载才由父组件注入（异步竞态），主动查询一次兜底
+  try {
+    const res = await familyApi.myFamily()
+    const isMemberHere = res.code === 0 && res.data && res.data.family_id === Number(familyId.value)
+    if (isMemberHere && res.data.position === 'owner') {
+      if (!accessChecked) { accessChecked = true; accessReady.value = true }
+    } else if (!accessChecked) {
+      // 查询已返回：非本家族成员或非族长，均无权限（查询失败除外，交由 watch 兜底）
+      accessChecked = true
+      ElMessage.error('您没有权限访问家族设置')
+      router.replace(`/families/${familyId.value}/overview`)
+    }
+    return
+  } catch { /* 查询失败：交由下方 watch 等待注入结果后最终判定 */ }
+  // 尚未能确认权限：等待父组件注入 myMember 后再判定，避免误伤加载中的族长
+}
+
+// myMember 注入完成时（或变化时）再校验一次
+watch(() => props.myMember, checkAccess)
+onMounted(checkAccess)
 
 // 字辈谱逐字解析
 const poemChars = computed(() => {
@@ -285,6 +341,28 @@ async function saveCulture() {
 }
 
 async function handleDisband() {
+  // 二次确认：必须输入与家族名称完全一致的文本才允许解散
+  const familyName = props.family?.name || basicForm.name
+  let confirmed = false
+  try {
+    const { value } = await ElMessageBox.prompt(
+      `此操作不可恢复！请输入家族名称「${familyName}」以确认解散`,
+      '解散家族',
+      {
+        confirmButtonText: '确认解散',
+        cancelButtonText: '取消',
+        inputPlaceholder: `请输入家族名称：${familyName}`,
+        inputValidator: (val) => (val && val.trim() === familyName) || '输入内容与家族名称不一致',
+        type: 'warning'
+      }
+    )
+    if (value && value.trim() === familyName) confirmed = true
+  } catch { /* 用户取消 */ }
+
+  if (!confirmed) {
+    ElMessage.info('已取消解散')
+    return
+  }
   disbandLoading.value = true
   try {
     await familyApi.disband(familyId.value)

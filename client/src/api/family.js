@@ -24,6 +24,8 @@ export const familyApi = {
   // 添丁 + 邀请
   addMember(familyId, data) { return request.post(`/families/${familyId}/add-member`, data) },
   createInvite(familyId, data) { return request.post(`/families/${familyId}/invites`, data) },
+  getInvites(familyId) { return request.get(`/families/${familyId}/invites`) },
+  revokeInvite(familyId, inviteId) { return request.delete(`/families/${familyId}/invites/${inviteId}`) },
   getInvite(code) { return request.get(`/families/invite/${code}`) },
   acceptInvite(code) { return request.post(`/families/invite/${code}/accept`) },
 
@@ -34,6 +36,8 @@ export const familyApi = {
   // 财务
   getFinance(familyId, params) { return request.get(`/families/${familyId}/finance`, { params }) },
   addFinance(familyId, data) { return request.post(`/families/${familyId}/finance`, data) },
+  updateFinance(familyId, financeId, data) { return request.put(`/families/${familyId}/finance/${financeId}`, data) },
+  deleteFinance(familyId, financeId) { return request.delete(`/families/${familyId}/finance/${financeId}`) },
 
   // 公告
   getAnnouncements(familyId, params) { return request.get(`/families/${familyId}/announcements`, { params }) },

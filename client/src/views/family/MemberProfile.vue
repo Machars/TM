@@ -229,7 +229,7 @@
         </el-col>
       </el-row>
       <el-form-item label="配偶详情">
-        <el-input v-model="editForm.spouse_info" type="textarea" :rows="2" placeholder='JSON格式，如：{籍贯:同邑,父亲:张公}' maxlength="500" />
+        <el-input v-model="editForm.spouse_info" type="textarea" :rows="2" placeholder='JSON格式，如：{"籍贯":"同邑","父亲":"张公"}' maxlength="500" />
         <div class="form-tip">配偶详细信息（JSON格式，可选）</div>
       </el-form-item>
       <el-row :gutter="16">
@@ -356,7 +356,7 @@ const saving = ref(false)
 const locating = ref(false)
 const editForm = reactive({
   real_name: '', style_name: '', alias: '',
-  generation: '', generation_char: '', generation_order: 0,
+  generation: '', generation_char: '', generation_order: null, // 世代序号默认空（未排世）
   sibling_rank: 0, gender: '',
   lineage_status: 'main',
   parent_id: null,
@@ -391,7 +391,8 @@ function openEditDialog() {
   editForm.alias = m.alias || ''
   editForm.generation = m.generation || ''
   editForm.generation_char = m.generation_char || ''
-  editForm.generation_order = m.generation_order || 0
+  // 世代序号：未排世（null/空）保持空值，避免被覆盖成 0 而在保存时静默写成“0 世”
+  editForm.generation_order = m.generation_order || null
   editForm.sibling_rank = m.sibling_rank || 0
   editForm.gender = m.gender || ''
   editForm.lineage_status = m.lineage_status || 'main'
@@ -436,6 +437,13 @@ function locateBurial() {
   )
 }
 
+// 档案保存成功后通知成员列表页面刷新（FamilyMembers 监听 window 事件后重新拉取，实现列表/卡片即时更新）
+function notifyMembersChanged() {
+  const fid = props.family?.id ?? familyId.value
+  if (fid == null) return
+  window.dispatchEvent(new CustomEvent('family:members-updated', { detail: fid }))
+}
+
 async function saveProfile() {
   saving.value = true
   try {
@@ -449,6 +457,8 @@ async function saveProfile() {
     ElMessage.success('档案更新成功')
     editVisible.value = false
     visible.value = false
+    // refreshMembers 可能为空实现，这里额外主动广播刷新信号，保证列表/卡片即时更新
+    notifyMembersChanged()
     if (props.refreshMembers) props.refreshMembers()
   } catch { /* handled */ }
   finally { saving.value = false }
